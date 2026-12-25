@@ -211,6 +211,9 @@ pub struct DisplayLink {
     /// it, and the least of that over the last two checks: what stood there, not a moment's.
     waiting_ms: f64,
     pub waiting_stood_ms: f64,
+    /// Whether any did at either of those checks: the path had no room for the stream itself,
+    /// and has none for padding (`probe_path`).
+    pub short_of_room: bool,
     /// The bytes of that stream at the last check (`GateEffects::waiting_bytes`).
     pub waiting_bytes: usize,
     /// What the writer's gauge read the path delivering at the last check, in bits a second,
@@ -1382,7 +1385,10 @@ impl DisplayLink {
     /// would fill the path under a still screen for nothing the screen has asked for.
     ///
     /// What the display sent over the tick is taken without the padding the relay wrote
-    /// through it, so the probe weighs the stream's own.
+    /// through it, so the probe weighs the stream's own. Where the relay found no room for
+    /// the stream's own frames, at this check or the one before, the tick reads as a queue
+    /// here, also where the steer reads none (a quiet stream): a screen whose frames are left
+    /// out is not still, and padding would take the room they lacked.
     fn probe_path(
         &mut self,
         display_id: &str,
@@ -1397,6 +1403,11 @@ impl DisplayLink {
             queue_s,
             offered_bps,
         } = tick;
+        let queue_s = if self.short_of_room {
+            Some(queue_s.unwrap_or(0.0).max(LINK_QUEUE_MS / 1000.0))
+        } else {
+            queue_s
+        };
         let pad_sent = self.pad_bytes;
         let pad_then = self.link_tick_pad.unwrap_or(pad_sent);
         self.link_tick_pad = Some(pad_sent);
@@ -1591,6 +1602,7 @@ impl DisplayLink {
     ) {
         let waited_ms = std::mem::take(&mut self.waiting_ms);
         self.waiting_stood_ms = 0.0;
+        self.short_of_room = false;
         if !input.capturing {
             if !self.backpressure_enabled {
                 debug!(target: "ws", "Backpressure LIFTED for '{display_id}' (video pipeline is not active).");
@@ -1644,6 +1656,7 @@ impl DisplayLink {
         self.paced_bps = effects.paced_bps();
         self.page_heard_at = effects.heard_at();
         self.waiting_stood_ms = waited_ms.min(self.waiting_ms);
+        self.short_of_room = waited_ms.max(self.waiting_ms) > 0.0;
         let allowed_desync_frames = input.allowed_desync_ms / 1000.0 * client_fps;
         let floor_ms = self.rtt_floor_ms.unwrap_or(0.0);
         // The frames sent while the newest ack was on its way are not behind: over the round
@@ -2123,8 +2136,8 @@ mod tests {
             allowed_desync_ms: BACKPRESSURE_ALLOWED_DESYNC_MS,
             primary: false,
         };
-        let mut stood = Vec::new();
-        for (n, waiting) in [0usize, 6, 9, 3, 0].into_iter().enumerate() {
+        let (mut stood, mut short) = (Vec::new(), Vec::new());
+        for (n, waiting) in [0usize, 6, 9, 3, 0, 0].into_iter().enumerate() {
             let clock = 1000.0 + (n + 1) as f64 * INTERVAL;
             fake.now = clock;
             fake.waiting = waiting;
@@ -2132,8 +2145,14 @@ mod tests {
             fake.heard_at = Some(clock);
             link.backpressure_tick("primary", input, clock, &mut fake);
             stood.push((link.waiting_stood_ms / 1000.0 * FPS).round() as usize);
+            short.push(link.short_of_room);
         }
-        assert_eq!(stood, vec![0, 0, 6, 3, 0]);
+        assert_eq!(stood, vec![0, 0, 6, 3, 0, 0]);
+        assert_eq!(
+            short,
+            vec![false, true, true, true, true, false],
+            "the path is short of room from the first of them until two checks found none"
+        );
     }
 
     /// What the relay left out of a paced path for want of room stands behind it as what
@@ -3053,6 +3072,40 @@ mod tests {
             "its target climbs on the trickle no further than the capacity the path last showed: {cut} {}",
             p.current()
         );
+    }
+
+    #[test]
+    fn a_path_short_of_room_for_the_stream_is_not_padded() {
+        // The relay leaves out frames of a quiet stream for want of room, and the round trips
+        // read the floor: no queue to the steer, which leaves the target, but the probe that
+        // pads the path ends there and waits as after a queue.
+        let mut p = Probed::new(true);
+        let t = p.cut(3000.0);
+        let t = p.run(20.0, t, 2.0, Some(100.0), None);
+        assert!(p.pad_bps > 0.0, "{:?}", p.calls);
+        let padded = p.current();
+        p.state.short_of_room = true;
+        let t = p.run(20.0, t, 0.5, Some(100.0), None);
+        assert_eq!(p.pad_bps, 0.0);
+        assert!(p.current() >= padded, "{padded} {}", p.current());
+        p.state.short_of_room = false;
+        let asked = p.calls.len();
+        p.run(20.0, t, PathProbe::QUIET_S - 1.0, Some(100.0), None);
+        assert!(
+            p.calls[asked..].iter().all(|c| *c == 0.0),
+            "{:?}",
+            &p.calls[asked..]
+        );
+
+        // Nor does a probe start there; it does once the frames go again.
+        let mut p = Probed::new(true);
+        let t = p.cut(3000.0);
+        p.state.short_of_room = true;
+        let t = p.run(20.0, t, 3.0, Some(100.0), None);
+        assert!(p.calls.iter().all(|c| *c == 0.0), "{:?}", p.calls);
+        p.state.short_of_room = false;
+        p.run(20.0, t, 1.0, Some(100.0), None);
+        assert!(p.pad_bps > 0.0, "{:?}", p.calls);
     }
 
     #[test]
