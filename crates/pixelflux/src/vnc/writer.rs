@@ -100,7 +100,7 @@ pub struct Peer {
     /// The picture changed several times within a second.
     pub busy: AtomicBool,
     /// The server's JPEG carries the color at less than the picture's resolution.
-    pub coarse_color: AtomicBool,
+    coarse_color: AtomicBool,
     /// It was told to do without for the picture that is to come.
     exact: AtomicBool,
 }
@@ -201,6 +201,24 @@ impl Peer {
         }
         pacing.continuous = true;
         pacing.told()
+    }
+
+    /// An update came, with a JPEG that blurs the color (`coarse`) and with every pixel
+    /// (`complete`): what to tell the server.
+    ///
+    /// Such a JPEG leaves the picture to be repaired once it rests, whoever changed it. Not so where
+    /// the server was told to do without: either it was under way before, and the answer brings
+    /// every pixel after it, or the server sends one all the same, and asking again would bring no
+    /// other. The answer is the first whole picture without one.
+    pub fn updated(&self, coarse: bool, complete: bool) -> Option<Outbound> {
+        if coarse {
+            self.coarse_color.store(true, Ordering::Relaxed);
+            if !self.exact.load(Ordering::Relaxed) {
+                self.busy.store(true, Ordering::Relaxed);
+            }
+            return None;
+        }
+        complete.then(|| self.jpeg_again()).flatten()
     }
 
     /// Every pixel came, or the picture is changing again: what to tell a server that was to do
@@ -428,7 +446,8 @@ fn write(
         Outbound::Fence(fence) => message::fence(fence),
         Outbound::Jpeg => message::set_encodings(draws_cursor, peer.alpha_cursor, true),
         Outbound::Encodings => {
-            let encodings = message::set_encodings(draws_cursor, peer.alpha_cursor, true);
+            let jpeg = !peer.exact.load(Ordering::Relaxed);
+            let encodings = message::set_encodings(draws_cursor, peer.alpha_cursor, jpeg);
             to.write_all(&encodings)?;
             // The pointer has to come off the picture, or onto it.
             message::update_request(false, width, height)
@@ -565,6 +584,27 @@ mod tests {
             assert_eq!(ended, Some(Outbound::Update { whole: false }));
             assert!(!peer.continuous());
             assert_eq!((peer.on_request(), peer.has_fences()), (None, None));
+        }
+    }
+
+    #[test]
+    fn every_jpeg_that_blurs_is_repaired_and_none_that_comes_for_the_repair() {
+        let peer = Peer::default();
+        let after = |coarse, complete| {
+            let told = peer.updated(coarse, complete);
+            (told, peer.busy.swap(false, Ordering::Relaxed))
+        };
+        assert_eq!(after(false, true), (None, false), "nothing is lost");
+        for _ in 0..2 {
+            assert_eq!(after(true, false), (None, true), "a part of the picture");
+            // As `repair` does. A picture under way before it, or one of a server that sends JPEG
+            // all the same, neither ends it nor starts another.
+            peer.exact.store(true, Ordering::Relaxed);
+            for complete in [true, false] {
+                assert_eq!(after(true, complete), (None, false));
+            }
+            assert_eq!(after(false, false), (None, false));
+            assert_eq!(after(false, true), (Some(Outbound::Jpeg), false));
         }
     }
 

@@ -50,7 +50,8 @@ pub struct Tight {
     buffers: Buffers,
     /// The row above the one a gradient is decoded in.
     above: Vec<[u8; COLOR]>,
-    /// A JPEG came that carries the color at less than the resolution of its pixels.
+    /// A JPEG came that carries the color at less than the resolution of its pixels, since this was
+    /// last taken.
     pub coarse_color: bool,
 }
 

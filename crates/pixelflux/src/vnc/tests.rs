@@ -704,9 +704,9 @@ fn a_picture_at_rest_comes_without_jpeg_from_a_server_whose_jpeg_blurs_the_color
     let (starting, _frames) = start(&capture, settings);
     let mut peer = Peer::accept(&listener, (64, 64));
     starting.join().unwrap().unwrap();
-    let encodings = |jpeg| Heard::Encodings {
-        cursor: true,
-        alpha: true,
+    let encodings = |cursor, jpeg| Heard::Encodings {
+        cursor,
+        alpha: cursor,
         jpeg,
     };
     let picture = turbojpeg::Image {
@@ -722,16 +722,23 @@ fn a_picture_at_rest_comes_without_jpeg_from_a_server_whose_jpeg_blurs_the_color
     let mut rectangle = vec![0x90, jpeg.len() as u8 | 0x80, (jpeg.len() >> 7) as u8];
     rectangle.extend(jpeg.iter());
     peer.update([0, 0, 64, 64], 7, &rectangle);
-    let (before, _) = peer.hear_until(|m| *m == encodings(false));
-    assert!(before.contains(&encodings(true)));
-    let every = Heard::Request {
-        incremental: false,
+    let (before, _) = peer.hear_until(|m| *m == encodings(true, false));
+    assert!(before.contains(&encodings(true, true)));
+    let request = |incremental| Heard::Request {
+        incremental,
         size: (64, 64),
     };
-    assert_eq!(peer.hear(), every);
+    assert_eq!(peer.hear(), request(false));
+    // Neither the pointer that goes onto the picture meanwhile brings JPEG back, nor a picture that
+    // was under way.
+    capture.set_cursor_rendering(true).unwrap();
+    assert_eq!(peer.hear(), encodings(false, false));
+    assert_eq!(peer.hear(), request(false));
+    peer.update([0, 0, 64, 64], 7, &rectangle);
+    assert_eq!(peer.hear(), request(true));
     peer.paint((64, 64), [10, 20, 30]);
-    let (between, _) = peer.hear_until(|m| *m == encodings(true));
-    assert_eq!(between, []);
+    assert_eq!(peer.hear(), encodings(false, true));
+    assert_eq!(peer.hear(), request(true));
     capture.stop_capture().unwrap();
 }
 

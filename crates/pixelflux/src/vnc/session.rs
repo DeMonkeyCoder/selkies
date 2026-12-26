@@ -239,13 +239,9 @@ fn read(controls: &Controls, from: &mut Incoming, peer: &Peer, mut reader: Reade
                 controls.outbox.push(Outbound::Continuous);
             }
         }
-        // The first is the whole picture, which is to become exact before anybody touches it too.
-        if reader.had_coarse_color() && !peer.coarse_color.swap(true, Ordering::Relaxed) {
-            peer.busy.store(true, Ordering::Relaxed);
-        }
-        if reader.complete {
-            peer.jpeg_again().map(|told| controls.outbox.push(told));
-        }
+        let coarse = reader.take_coarse_color();
+        peer.updated(coarse, reader.complete)
+            .map(|told| controls.outbox.push(told));
         // Asked for ahead of the publication, which may wait for the encoder: the server gets
         // to work meanwhile.
         controls.outbox.push(Outbound::Update { whole });

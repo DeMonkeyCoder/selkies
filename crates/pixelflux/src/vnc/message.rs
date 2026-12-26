@@ -262,10 +262,10 @@ impl Reader {
         }
     }
 
-    /// Whether the server sent a JPEG that carries the color at less than the resolution of its
+    /// Whether a JPEG of the update just read carries the color at less than the resolution of its
     /// pixels. Every other form of an update keeps that.
-    pub fn had_coarse_color(&self) -> bool {
-        self.tight.coarse_color
+    pub fn take_coarse_color(&mut self) -> bool {
+        std::mem::take(&mut self.tight.coarse_color)
     }
 
     /// Read one message. An error leaves the stream at no known place, so the connection is over.
