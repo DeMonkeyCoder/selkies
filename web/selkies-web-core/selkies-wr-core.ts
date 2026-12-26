@@ -745,8 +745,17 @@ export default function webrtc(): {initialize: () => void, cleanup: () => void} 
 	 * last, or what was picked since; empty until either.
 	 */
 	let streamCodec = '';
-	/** Whether H.264 was picked and the server has yet to name it: its word of another codec is from before. */
-	let h264Awaited = false;
+	/** Runs from a pick of H.264 until the server names it: its word of another codec meanwhile is from before. */
+	let h264Wait: number | undefined;
+	/**
+	 * How long that is at most. The pick's way up, the capture's restart and
+	 * the second it settles for take a few seconds, and a slow link holds the
+	 * messages ahead of the pick as well. A pick the server does not take costs
+	 * the page some of its size for as long.
+	 */
+	const H264_WAIT_MS = 20_000;
+	/** The codec the server named last. It names one as its stream changes and no more, so a word left aside does not come again. */
+	let namedCodec = '';
 	/** The size last asked for on this connection, `WxH`; empty before the first. */
 	let requestedSize = '';
 	/** The preset as it was picked: `manualWidth` and `manualHeight` follow what the server made of it. */
@@ -1985,14 +1994,28 @@ export default function webrtc(): {initialize: () => void, cleanup: () => void} 
 	 * where the new codec's bound makes it another one than was asked for: a
 	 * switch to H.264 shrinks a picture past its bound, a switch away gives it
 	 * back. A desktop that keeps its size was never asked for one. A pick of
-	 * H.264 stands until the server names it (`h264Awaited`).
+	 * H.264 stands until the server names it, and gives way to the codec named
+	 * last where that takes longer than `H264_WAIT_MS`.
 	 * @param codec A codec name.
 	 * @param [picked] Whether it was picked, here or by a page beside this one, and is not the server's word of the stream.
 	 */
 	function followStreamCodec(codec: string, picked = false): void {
-		if (!codec || (h264Awaited && !picked && codec !== 'h264')) return;
-		h264Awaited = picked && codec === 'h264' && (h264Awaited || codec !== streamCodec);
+		if (!codec) return;
+		if (!picked) {
+			namedCodec = codec;
+			if (h264Wait !== undefined && codec !== 'h264') return;
+		}
+		if (!picked || codec !== 'h264') {
+			clearTimeout(h264Wait);
+			h264Wait = undefined;
+		}
 		if (codec === streamCodec) return;
+		if (picked && codec === 'h264') {
+			h264Wait = setTimeout((): void => {
+				h264Wait = undefined;
+				followStreamCodec(namedCodec);
+			}, H264_WAIT_MS);
+		}
 		streamCodec = codec;
 		if (isSharedMode || !input || !requestedSize) return;
 		const [width, height] = window.manualResolution
@@ -4482,8 +4505,9 @@ perms = parsed;
 			clipboardStatus = 'disabled';
 			windowResolution = [];
 			encoder = ""
-			streamCodec = requestedSize = '';
-			h264Awaited = false;
+			streamCodec = namedCodec = requestedSize = '';
+			clearTimeout(h264Wait);
+			h264Wait = undefined;
 			pickedPreset = null;
 			gamepad = {
 					gamepadState: 'disconnected',
