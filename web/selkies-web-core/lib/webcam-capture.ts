@@ -79,12 +79,14 @@ const ENCODER_CANDIDATES: EncoderCandidate[] = [
 /**
  * The codec string of a candidate for one picture size: Chromium refuses H.264
  * whose picture is larger than the level the string names. The levels end at
- * 1280x720, 1920x1080, and 4096x2304, counted in macroblocks. Stringified into
- * the encode worker: keep it self-contained.
- * @param candidate
- * @param w
- * @param h
- * @returns
+ * 1280x720, 1920x1080, and 4096x2304, counted in macroblocks. The rate is not
+ * counted: the webcam's 30 pictures a second pass a level's own limit only
+ * above 4096x2048, and Chromium encodes those too. Stringified into the encode
+ * worker: keep it self-contained.
+ * @param candidate The codec to name.
+ * @param w Width of the encoded picture.
+ * @param h Height of the encoded picture.
+ * @returns The WebCodecs codec string.
  */
 function codecFor(candidate: EncoderCandidate, w: number, h: number): string {
   const blocks = Math.ceil(w / 16) * Math.ceil(h / 16);
