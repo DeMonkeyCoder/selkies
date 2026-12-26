@@ -101,10 +101,12 @@ fn windows() -> Vec<HWND> {
     // taskbar while one of them is open. The search for a window by name goes through these too.
     // SAFETY: each call names a window or none, and one that has gone ends the walk.
     let below = |last| unsafe { FindWindowExW(None, last, PCWSTR::null(), PCWSTR::null()) }.ok();
-    let mut all: Vec<HWND> = std::iter::successors(below(None), |last| below(Some(*last)))
-        .take(MOST_WALKED)
-        .filter(|window| !found.contains(window))
-        .collect();
+    let mut all: Vec<HWND> = Vec::new();
+    for window in std::iter::successors(below(None), |last| below(Some(*last))).take(MOST_WALKED) {
+        if !found.contains(&window) && !all.contains(&window) {
+            all.push(window);
+        }
+    }
     all.append(&mut found);
     all
 }
