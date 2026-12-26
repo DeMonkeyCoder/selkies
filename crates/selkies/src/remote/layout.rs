@@ -83,10 +83,12 @@ fn named(name: &str) -> Option<Vec<Key>> {
             [keysym] => keysym.raw(),
             _ => 0,
         };
-        // A key without the levels of AltGr ignores it, and one without a second level Shift.
+        // A key without the levels of AltGr ignores it, and one without a second level Shift. One
+        // with three has the last for AltGr, with Shift or without.
         let levels = [0, 1, 2, 3].map(|level: u32| match count {
             0 | 1 => at(0),
-            2 | 3 => at(level & 1),
+            2 => at(level & 1),
+            3 => at(level.min(2)),
             _ => at(level),
         });
         types(levels[0]).then_some(Key {
@@ -136,6 +138,8 @@ mod tests {
         assert_eq!(place(&german, 0xff0d), None, "Return carries no character");
         assert_eq!(place(&keys("ch(fr)"), 0xe8), Some((Some(0x1a), 0)), "è");
         assert_eq!(place(&keys("ru"), 0x06c6), Some((Some(0x1e), 0)), "ф");
+        let three = place(&keys("th(tis)"), 0x0100_0e5a);
+        assert_eq!(three, Some((Some(0x18), 2)), "๚, on a key of three levels");
         for us in ["us", "", "no such layout", "de;x"] {
             assert_eq!(place(&keys(us), 'z' as u32), Some((None, 0)), "{us:?}");
             assert_eq!(keys(us).len(), 48);

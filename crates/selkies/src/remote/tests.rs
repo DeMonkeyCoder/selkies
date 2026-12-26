@@ -699,6 +699,8 @@ fn a_machine_of_another_layout_is_typed_on_by_its_keys() {
         sizable: false,
         numbers: true,
     });
+    // The server says nothing after the handshake while this is held.
+    let silent = peer.socket.lock();
     start();
     settings_for(&peer);
     let machine = machine();
@@ -712,13 +714,24 @@ fn a_machine_of_another_layout_is_typed_on_by_its_keys() {
         .start_capture(Arc::new(|_: Vec<Frame>| {}), settings)
         .expect("the capture");
     machine.attach(&capture, None);
+    let mut keyboard = XTestKeyboard::new(RemoteLink::with_layout(machine.clone(), "de"));
+    // Pressed before it says that it takes numbers, and let go after: as they were pressed.
+    let early = ['z', '^'].map(u32::from);
+    for keysym in early {
+        keyboard.press(keysym, false, &[]).unwrap();
+    }
+    drop(silent);
     let told = || machine.remote().is_some_and(|r| r.takes_key_numbers());
     let asked = Instant::now();
     while !told() {
         assert!(asked.elapsed() < Duration::from_secs(10), "a first update");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let mut keyboard = XTestKeyboard::new(RemoteLink::with_layout(machine.clone(), "de"));
+    for keysym in early {
+        keyboard.release(keysym).unwrap();
+    }
+    let said = [true, false].map(|down| early.map(|keysym| Said::Key(keysym, down)));
+    assert_eq!(peer.hears(), said.concat());
     let tap = |keysym, number| [true, false].map(|down| Said::Numbered(keysym, down, number));
     let [shift, shift_up] = [true, false].map(|down| Said::Key(SHIFT, down));
     let [altgr, altgr_up] = tap(0xfe03, 0xb8);
@@ -785,6 +798,18 @@ fn a_machine_of_another_layout_is_typed_on_by_its_keys() {
     ];
     assert_eq!(peer.hears(), said.map(|(k, down)| Said::Key(k, down)));
     capture.stop_capture().unwrap();
+}
+
+/// A layout may have one character at every level of a key, which on an X server is a bind of the
+/// shim's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_key_of_one_character_is_no_spare() {
+    let link = || RemoteLink::with_layout(Arc::default(), "la");
+    let number = link().keysym_to_keycode(0x0100_0ebb);
+    assert_ne!(number, 0);
+    let spares = XTestKeyboard::new(link()).find_spare_keycodes();
+    assert!(!spares.is_empty() && !spares.contains(&number));
 }
 
 /// A client may press any keysym there is, and more of them than there are numbers.

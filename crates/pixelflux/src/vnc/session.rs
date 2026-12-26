@@ -69,6 +69,8 @@ pub fn run(controls: &Arc<Controls>, target: &Target, started: &Sender<Result<()
                 );
                 controls.set_error(None);
                 controls.set_trouble(None);
+                // The last server's word on it, and this one gave none yet.
+                controls.key_numbers.store(false, Ordering::Relaxed);
                 // Open before the start is told, so what its caller sends at once is taken. The
                 // encodings go first, with a request for every pixel.
                 controls.outbox.open();
@@ -186,7 +188,6 @@ fn serve(
     fb: Framebuffer,
 ) -> String {
     let peer = Arc::new(Peer::named(name));
-    controls.key_numbers.store(false, Ordering::Relaxed);
     peer.set_size(fb.width(), fb.height());
     peer.changed_ns
         .store(crate::clock::now_ns(), Ordering::Relaxed);

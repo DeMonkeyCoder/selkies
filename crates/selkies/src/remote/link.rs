@@ -65,6 +65,16 @@ const MODIFIERS: [u32; 15] = [
 const ACCENTS: &str = "`´^~¯˘˙¨˚˝ˇ¸˛";
 const DEAD_GRAVE: u32 = 0xfe50;
 
+/// A key that is down, as it was pressed and is let go: the server may say in between that it takes
+/// numbers.
+struct Down {
+    keysym: u32,
+    /// Its number on a PC keyboard, where the server took one.
+    number: Option<u32>,
+    /// It went out as a dead key and another, both let go already.
+    spelled: bool,
+}
+
 /// The keyboard: what each number stands for, and what is down.
 struct Keys {
     /// The keys that carry characters, from [`FIRST`] on.
@@ -73,8 +83,8 @@ struct Keys {
     named: HashMap<u8, u32>,
     /// The characters bound to spare numbers.
     bound: HashMap<u8, u32>,
-    /// The numbers down, with the keysym each was pressed as.
-    down: HashMap<u8, u32>,
+    /// The numbers down.
+    down: HashMap<u8, Down>,
     /// The named numbers from the one pressed longest ago.
     used: Vec<u8>,
 }
@@ -150,9 +160,9 @@ impl Keys {
         };
         let held = self
             .down
-            .iter()
-            .filter(|(_, k)| SHIFTS.contains(k) || ALTGRS.contains(k));
-        let held: Vec<_> = held.map(|(n, k)| (*k, self.pc_number(*n, *k))).collect();
+            .values()
+            .filter(|k| SHIFTS.contains(&k.keysym) || ALTGRS.contains(&k.keysym));
+        let held: Vec<_> = held.map(|k| (k.keysym, k.number)).collect();
         let mut events: Vec<_> = held
             .iter()
             .map(|(k, number)| (*k, false, *number))
@@ -189,7 +199,7 @@ impl Keys {
 
     /// The level of a key that Shift and AltGr now select.
     fn level(&self) -> usize {
-        let down = |keysyms: [u32; 2]| self.down.values().any(|k| keysyms.contains(k));
+        let down = |keysyms: [u32; 2]| self.down.values().any(|k| keysyms.contains(&k.keysym));
         usize::from(down(SHIFTS)) + 2 * usize::from(down(ALTGRS))
     }
 
@@ -283,7 +293,15 @@ impl XLink for RemoteLink {
     fn keyboard_mapping(&self, first: u8, count: u8) -> Result<Vec<Vec<u32>>, String> {
         let keys = self.keys.lock();
         let last = first.saturating_add(count.saturating_sub(1));
-        Ok((first..=last).map(|n| keys.row(n).to_vec()).collect())
+        let row = |number| {
+            let mut row = keys.row(number).to_vec();
+            // The shim takes a row of one character alone for a bind of its own.
+            if keys.character(number).is_some() {
+                row.push(UNUSED);
+            }
+            row
+        };
+        Ok((first..=last).map(row).collect())
     }
 
     fn modifier_mapping(&self) -> Result<Vec<u8>, String> {
@@ -309,34 +327,39 @@ impl XLink for RemoteLink {
     /// down, and goes out as well.
     fn fake_key(&self, keycode: u8, down: bool) {
         let mut keys = self.keys.lock();
-        let level = keys.level();
-        let keysym = if down {
-            let keysym = keys.row(keycode)[level];
-            keys.down.insert(keycode, keysym);
+        let remote = self.machine.remote();
+        let numbers = remote.as_ref().is_some_and(|r| r.takes_key_numbers());
+        let keysym = keys.row(keycode)[keys.level()];
+        let number = keys.pc_number(keycode, keysym).filter(|_| numbers);
+        let mut events = vec![(keysym, down, number)];
+        if down {
+            let parts =
+                (numbers && keys.bound.contains_key(&keycode)).then(|| keys.spelled(keysym));
+            let parts = parts.flatten();
+            let spelled = parts.is_some();
+            events = parts.unwrap_or(events);
+            let pressed = Down {
+                keysym,
+                number,
+                spelled,
+            };
+            keys.down.insert(keycode, pressed);
             if let Some(at) = keys.used.iter().position(|n| *n == keycode) {
                 let number = keys.used.remove(at);
                 keys.used.push(number);
             }
-            keysym
-        } else {
-            let held = keys.down.remove(&keycode);
-            held.unwrap_or_else(|| keys.row(keycode)[level])
-        };
-        if keysym > UNUSED
-            && let Some(remote) = self.machine.remote()
-        {
-            if keys.bound.contains_key(&keycode)
-                && remote.takes_key_numbers()
-                && let Some(events) = keys.spelled(keysym)
-            {
-                if down {
-                    for (keysym, down, number) in events {
-                        remote.key(keysym, down, number);
-                    }
-                }
-                return;
+        } else if let Some(held) = keys.down.remove(&keycode) {
+            events = if held.spelled {
+                Vec::new()
+            } else {
+                vec![(held.keysym, false, held.number)]
+            };
+        }
+        let Some(remote) = remote else { return };
+        for (keysym, down, number) in events {
+            if keysym > UNUSED {
+                remote.key(keysym, down, number);
             }
-            remote.key(keysym, down, keys.pc_number(keycode, keysym));
         }
     }
 
